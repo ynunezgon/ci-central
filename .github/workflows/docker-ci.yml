@@ -1,0 +1,86 @@
+name: CI corporativo Docker
+
+# Workflow reutilizable: no corre solo, lo llaman los microservicios con
+#   uses: ynunezgon/ci-central/.github/workflows/docker-ci.yml@main
+on:
+  workflow_call:
+    inputs:
+      image_name:
+        description: 'Nombre de la imagen a publicar en GHCR (ej. api-demo)'
+        required: true
+        type: string
+      node_version:
+        description: 'Versión de Node.js'
+        required: false
+        type: string
+        default: '24'
+
+jobs:
+  build-scan-push:
+    name: Build, escaneo y publicación
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write           # necesario para publicar en GHCR con GITHUB_TOKEN
+    steps:
+      # ---------- Paso A: preparación del entorno (Composite Action) ----------
+      # Ruta completa: el workflow corre en el contexto del repo que llama,
+      # así que "./setup-ambiente" buscaría dentro de api-demo.
+      - name: Preparar entorno
+        uses: ynunezgon/ci-central/setup-ambiente@main
+        with:
+          node-version: ${{ inputs.node_version }}
+
+      - name: Tests
+        run: npm test --if-present
+
+      # ---------- Etiquetas dinámicas ----------
+      - name: Metadatos de la imagen (tags con Git SHA)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ inputs.image_name }}
+          tags: |
+            type=sha,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Configurar Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # ---------- Paso B: build local + escaneo de seguridad ----------
+      - name: Build local de la imagen (sin publicar)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true            # deja la imagen en el runner para que Trivy la escanee
+          push: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Escaneo de vulnerabilidades con Trivy
+        uses: aquasecurity/trivy-action@v0.35.0
+        with:
+          image-ref: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: false
+          exit-code: '1'        # aborta el pipeline si hay CVEs CRITICAL
+
+      # ---------- Paso C: publicación (solo si Trivy pasó) ----------
+      - name: Login a GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publicar imagen en GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha  # reutiliza las capas del build anterior

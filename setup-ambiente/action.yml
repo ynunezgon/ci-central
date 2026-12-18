@@ -1,0 +1,31 @@
+name: 'Setup ambiente Node'
+description: 'Checkout del código + Node.js + caché de npm + instalación de dependencias'
+
+inputs:
+  node-version:
+    description: 'Versión de Node.js a instalar'
+    required: false
+    default: '24'
+
+runs:
+  using: composite              # obligatorio para que sea una Composite Action
+  steps:
+    - name: Checkout del código
+      uses: actions/checkout@v4   # baja el código del repo que llamó (ej. api-demo)
+
+    - name: Configurar Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Caché de dependencias npm   # requisito de optimización
+      uses: actions/cache@v4
+      with:
+        path: ~/.npm
+        key: ${{ runner.os }}-node-${{ inputs.node-version }}-${{ hashFiles('**/package-lock.json') }}
+        restore-keys: |
+          ${{ runner.os }}-node-${{ inputs.node-version }}-
+
+    - name: Instalar dependencias
+      run: npm ci
+      shell: bash                 # en composite, cada run necesita shell
